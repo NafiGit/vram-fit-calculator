@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VRAM fit calculator</title>
+<style>
+  :root{color-scheme:dark;--bg:#0b0e14;--card:#131824;--line:#26304a;--text:#e8ecf4;--muted:#9aa7bf;--accent:#f5b942;--good:#3ecf8e;--warn:#f5b942;--bad:#ff6b6b}
+  *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  main{max-width:880px;margin:0 auto;padding:28px 18px 40px}
+  h1{font-size:28px;margin:0 0 6px}.sub{color:var(--muted);margin:0 0 22px}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}@media(max-width:640px){.grid{grid-template-columns:1fr}}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+  label{display:block;font-size:13px;color:var(--muted);margin:12px 0 4px}label:first-child{margin-top:0}
+  label b{color:var(--text);float:right;font-variant-numeric:tabular-nums}
+  input[type=range]{width:100%;accent-color:var(--accent)}
+  select{width:100%;padding:9px;border-radius:8px;background:#0e1320;color:var(--text);border:1px solid var(--line)}
+  .bar{display:flex;height:26px;border-radius:8px;overflow:hidden;background:#0e1320;border:1px solid var(--line);margin:14px 0 8px}
+  .seg{height:100%;transition:width .15s}.w{background:#f5b942}.kv{background:#4f8ff7}.oh{background:#5b6b8c}.free{background:transparent}
+  .legend{display:flex;gap:16px;flex-wrap:wrap;color:var(--muted);font-size:13px}
+  .dot{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px}
+  .verdict{font-size:22px;font-weight:700;margin:10px 0 2px}
+  .rows{font-variant-numeric:tabular-nums}.rows div{display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px dashed var(--line)}
+  .rows div:last-child{border-bottom:0;font-weight:700}
+  code{background:#0e1320;padding:1px 6px;border-radius:5px;font-size:13px}
+  .note{color:var(--muted);font-size:13px;margin-top:16px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Will this LLM fit in your VRAM?</h1>
+  <p class="sub">Weights plus KV cache plus overhead. Move the sliders and watch the context window eat the card.</p>
+  <div class="grid">
+    <section class="card">
+      <label>Quantization</label>
+      <select id="quant">
+        <option value="16">FP16 / BF16 (16 bits/weight)</option>
+        <option value="8.5008">GGUF Q8_0 (8.50 bits/weight)</option>
+        <option value="6.5633">GGUF Q6_K (6.56 bits/weight)</option>
+        <option value="5.7036">GGUF Q5_K_M (5.70 bits/weight)</option>
+        <option value="4.8944" selected>GGUF Q4_K_M (4.89 bits/weight)</option>
+        <option value="3.996">GGUF Q3_K_M (4.00 bits/weight)</option>
+        <option value="4">Ideal INT4 floor (4.00 bits/weight)</option>
+      </select>
+      <label>Parameters <b id="paramsV"></b></label>
+      <input type="range" id="params" min="0.5" max="32" step="0.1" value="8">
+      <label>Context length (tokens) <b id="ctxV"></b></label>
+      <input type="range" id="ctx" min="512" max="131072" step="512" value="8192">
+      <label>Layers <b id="layersV"></b></label>
+      <input type="range" id="layers" min="8" max="80" step="1" value="32">
+      <label>KV heads <b id="kvHeadsV"></b></label>
+      <input type="range" id="kvHeads" min="1" max="32" step="1" value="8">
+      <label>Head dimension <b id="headDimV"></b></label>
+      <input type="range" id="headDim" min="32" max="256" step="32" value="128">
+      <label>KV bytes per value <b id="kvBytesV"></b></label>
+      <input type="range" id="kvBytes" min="0.5" max="2" step="0.5" value="2">
+      <label>Batch / concurrent sequences <b id="batchV"></b></label>
+      <input type="range" id="batch" min="1" max="16" step="1" value="1">
+      <label>Runtime overhead (GiB) <b id="ohV"></b></label>
+      <input type="range" id="oh" min="0" max="2" step="0.1" value="0.5">
+      <label>GPU memory (GiB) <b id="gpuV"></b></label>
+      <input type="range" id="gpu" min="4" max="80" step="2" value="8">
+    </section>
+    <section class="card">
+      <div class="verdict" id="verdict"></div>
+      <div id="headroom" style="color:var(--muted)"></div>
+      <div class="bar"><div class="seg w" id="segW"></div><div class="seg kv" id="segKv"></div><div class="seg oh" id="segOh"></div><div class="seg free" id="segFree"></div></div>
+      <div class="legend">
+        <span><i class="dot" style="background:#f5b942"></i>Weights</span>
+        <span><i class="dot" style="background:#4f8ff7"></i>KV cache</span>
+        <span><i class="dot" style="background:#5b6b8c"></i>Overhead</span>
+      </div>
+      <div class="rows" style="margin-top:14px">
+        <div><span>Weights</span><span id="rW"></span></div>
+        <div><span>KV cache</span><span id="rKv"></span></div>
+        <div><span>Overhead</span><span id="rOh"></span></div>
+        <div><span>Total</span><span id="rTotal"></span></div>
+        <div><span>Max context that fits</span><span id="rMax"></span></div>
+      </div>
+      <p class="note">Defaults match an 8B model shaped like Llama 3.1 8B (32 layers, 8 KV heads, head dim 128). GGUF bits-per-weight are llama.cpp file averages for that model. Sizes are GiB.</p>
+    </section>
+  </div>
+  <p class="note">Formula: <code>weights = params x bits/weight / 8</code> and <code>KV = 2 x layers x KV heads x head dim x context x batch x KV bytes</code>. Same math as the CLI in this repo.</p>
+</main>
+<script>
+const GIB = 1024**3, $ = id => document.getElementById(id);
+const ids = ["quant","params","ctx","layers","kvHeads","headDim","kvBytes","batch","oh","gpu"];
+function fmt(n){return n.toLocaleString("en-US")}
+function calc(){
+  const bits=+$("quant").value, params=+$("params").value, ctx=+$("ctx").value,
+        layers=+$("layers").value, kvHeads=+$("kvHeads").value, headDim=+$("headDim").value,
+        kvBytes=+$("kvBytes").value, batch=+$("batch").value, oh=+$("oh").value, gpu=+$("gpu").value;
+  $("paramsV").textContent=params.toFixed(1)+"B"; $("ctxV").textContent=fmt(ctx);
+  $("layersV").textContent=layers; $("kvHeadsV").textContent=kvHeads;
+  $("headDimV").textContent=headDim; $("kvBytesV").textContent=kvBytes+" B";
+  $("batchV").textContent=batch; $("ohV").textContent=oh.toFixed(1); $("gpuV").textContent=gpu;
+  const w=params*1e9*bits/8/GIB;
+  const perToken=2*layers*kvHeads*headDim*kvBytes*batch;
+  const kv=perToken*ctx/GIB, total=w+kv+oh, head=gpu-total;
+  const maxCtx=Math.max(0,Math.floor((gpu-w-oh)*GIB/perToken));
+  const v=$("verdict");
+  if(head<0){v.textContent="Does not fit";v.style.color="var(--bad)"}
+  else if(head<0.5){v.textContent="Tight fit";v.style.color="var(--warn)"}
+  else{v.textContent="Fits";v.style.color="var(--good)"}
+  $("headroom").textContent=(head>=0?head.toFixed(2)+" GiB to spare":Math.abs(head).toFixed(2)+" GiB over")+" on a "+gpu+" GiB card";
+  const scale=Math.max(gpu,total);
+  $("segW").style.width=(w/scale*100)+"%"; $("segKv").style.width=(kv/scale*100)+"%";
+  $("segOh").style.width=(oh/scale*100)+"%"; $("segFree").style.width=(Math.max(0,head)/scale*100)+"%";
+  $("rW").textContent=w.toFixed(2)+" GiB"; $("rKv").textContent=kv.toFixed(2)+" GiB";
+  $("rOh").textContent=oh.toFixed(2)+" GiB"; $("rTotal").textContent=total.toFixed(2)+" / "+gpu+" GiB";
+  $("rMax").textContent=fmt(maxCtx)+" tokens";
+}
+ids.forEach(id=>$(id).addEventListener("input",calc)); calc();
+</script>
+</body>
+</html>
